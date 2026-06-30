@@ -6,7 +6,11 @@ const cors = require("cors");
 const app = express();
 
 // אם הפרונט שלך רץ על 5173 (Vite), זה בסדר:
-app.use(cors());
+//app.use(cors());
+app.use(cors({
+  origin: ["http://localhost:5173", "https://event-expenses-app.vercel.app"],
+  credentials: true
+}));
 
 app.use(express.json());
 
@@ -146,5 +150,125 @@ app.delete("/api/events/:id", async (req, res) => {
 });
 
 // ----- SERVER -----
-const PORT = process.env.PORT || 3001;
+const PORT = process.env.PORT || 4000;
+const User = require("./models/User");
+const bcrypt = require("bcryptjs");
+const jwt = require("jsonwebtoken");
+
+app.post("/api/users/register", async (req, res) => {
+  try {
+    const { name, password, email, phone } = req.body;
+    const hashed = await bcrypt.hash(password, 10);
+    const user = new User({ name, password: hashed, email, phone });
+    await user.save();
+    res.json({ success: true });
+ // } catch (err) {
+  //  res.status(400).json({ error: "שגיאה בהרשמה" });
+ // }
+ } catch (err) {
+    console.error("Register error:", err.message);  // ← שורה חדשה
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post("/api/users/login", async (req, res) => {
+  try {
+    const { email, password } = req.body;
+    const user = await User.findOne({ email });
+    if (!user) return res.status(400).json({ error: "משתמש לא נמצא" });
+    const match = await bcrypt.compare(password, user.password);
+    if (!match) return res.status(400).json({ error: "סיסמה שגויה" });
+    const token = jwt.sign({ id: user._id }, "secret123", { expiresIn: "7d" });
+    res.json({ token, user });
+  } catch (err) {
+    res.status(400).json({ error: "שגיאה בהתחברות" });
+  }
+});
+// מודל Cart
+const CartSchema = new mongoose.Schema({
+  userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+  items: [{
+    productId: String,
+    Name: String,
+    price: Number,
+    quantity: Number,
+    url: String
+  }]
+});
+const Cart = mongoose.model('Cart', CartSchema);
+
+// middleware לבדיקת טוקן
+const authMiddleware = (req, res, next) => {
+  const token = req.headers.authorization?.split(" ")[1];
+  if (!token) return res.status(401).json({ error: "לא מחובר" });
+  try {
+    req.user = jwt.verify(token, "secret123");
+    next();
+  } catch {
+    res.status(401).json({ error: "טוקן לא תקין" });
+  }
+};
+
+// GET /api/users/me
+app.get("/api/users/me", authMiddleware, async (req, res) => {
+  const user = await User.findById(req.user.id).select("-password");
+  res.json(user);
+});
+
+// GET /api/users/logout
+app.get("/api/users/logout", (req, res) => {
+  res.json({ success: true });
+});
+
+// GET /api/cart
+app.get("/api/cart", authMiddleware, async (req, res) => {
+  let cart = await Cart.findOne({ userId: req.user.id });
+  if (!cart) cart = { items: [] };
+  res.json(cart);
+});
+
+// POST /api/cart/add
+app.post("/api/cart/add", authMiddleware, async (req, res) => {
+  const { productId, quantity, url, Name, price } = req.body;
+  let cart = await Cart.findOne({ userId: req.user.id });
+  if (!cart) cart = new Cart({ userId: req.user.id, items: [] });
+  const existing = cart.items.find(i => i.productId === productId);
+  if (existing) {
+    existing.quantity += quantity;
+  } else {
+    cart.items.push({ productId, quantity, url, Name, price });
+  }
+  await cart.save();
+  res.json({ cart });
+});
+
+// DELETE /api/cart/remove
+app.delete("/api/cart/remove", authMiddleware, async (req, res) => {
+  const { productId } = req.body;
+  let cart = await Cart.findOne({ userId: req.user.id });
+  cart.items = cart.items.filter(i => i.productId !== productId);
+  await cart.save();
+  res.json({ cart });
+});
+
+// PUT /api/cart/plus
+app.put("/api/cart/plus", authMiddleware, async (req, res) => {
+  const { itemId } = req.body;
+  let cart = await Cart.findOne({ userId: req.user.id });
+  const item = cart.items.find(i => i.productId === itemId);
+  if (item) item.quantity += 1;
+  await cart.save();
+  res.json({ cart });
+});
+
+// PUT /api/cart/less
+app.put("/api/cart/less", authMiddleware, async (req, res) => {
+  const { itemId } = req.body;
+  let cart = await Cart.findOne({ userId: req.user.id });
+  const item = cart.items.find(i => i.productId === itemId);
+  if (item && item.quantity > 1) item.quantity -= 1;
+  await cart.save();
+  res.json({ cart });
+});
+
 app.listen(PORT, () => console.log(`✔ Server running on port ${PORT}`));
